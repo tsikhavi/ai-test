@@ -9,27 +9,113 @@
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
     pre { white-space: pre-wrap; }
+    .error { color: #b00020; }
+    .review { border: 1px solid #b00020; padding: .75rem; border-radius: .5rem; }
+    .draft { border: 1px solid #ccc; padding: .75rem; border-radius: .5rem; }
+    .topic { font-weight: 600; }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
+
   <form>
     <label for="message">Текст заявки</label>
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <p id="error" class="error" aria-live="polite"></p>
+  <section id="output" aria-live="polite"></section>
+
   <script type="module">
     const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const textarea = document.querySelector("#message");
+    const errorEl = document.querySelector("#error");
+    const output = document.querySelector("#output");
+
+    let seq = 0;
+    let controller = null;
+
+    function clearOutput() {
+      output.replaceChildren();
+      errorEl.textContent = "";
+    }
+
+    function renderReady(data) {
+      const box = document.createElement("div");
+      box.className = "draft";
+
+      const topic = document.createElement("p");
+      topic.className = "topic";
+      topic.textContent = `Тема: ${data.topic}`;
+
+      const draft = document.createElement("p");
+      draft.textContent = `Черновик: ${data.draft}`;
+
+      box.append(topic, draft);
+      output.replaceChildren(box);
+    }
+
+    function renderManualReview() {
+      const box = document.createElement("div");
+      box.className = "review";
+
+      const title = document.createElement("p");
+      title.textContent = "Не удалось разобрать заявку автоматически.";
+
+      const hint = document.createElement("p");
+      hint.textContent =
+        "Тема и черновик не сформированы — разберите обращение вручную.";
+
+      box.append(title, hint);
+      output.replaceChildren(box);
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+
+      const text = textarea.value;
+
+      if (!text.trim()) {
+        clearOutput();
+        errorEl.textContent = "Введите текст заявки.";
+        return;
+      }
+
+      controller?.abort();
+      controller = new AbortController();
+      const id = ++seq;
+
+      // очищаем предыдущий черновик до нового запроса
+      clearOutput();
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: controller.signal,
+        });
+
+        const data = await reply.json();
+
+        // устаревший ответ не должен обновлять экран
+        if (id !== seq) return;
+
+        if (reply.status === 400 || data.status === "invalid_input") {
+          errorEl.textContent = "Введите текст заявки.";
+          return;
+        }
+
+        if (data.status === "ready") {
+          renderReady(data);
+        } else {
+          renderManualReview();
+        }
+      } catch (err) {
+        if (err.name === "AbortError" || id !== seq) return;
+        renderManualReview();
+      }
     });
   </script>
 </body>
